@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<XMLDB PATH="admin/tool/h5psync/db" VERSION="20261213" COMMENT="XMLDB file for Moodle admin/tool/h5psync"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:noNamespaceSchemaLocation="../../../../lib/xmldb/xmldb.xsd"
+>
+  <TABLES>
+    <TABLE NAME="tool_h5psync_repos" COMMENT="Configured GitHub repositories for H5P library synchronization">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="name" TYPE="char" LENGTH="255" NOTNULL="true" SEQUENCE="false" COMMENT="Display name"/>
+        <FIELD NAME="repository" TYPE="char" LENGTH="255" NOTNULL="true" SEQUENCE="false" COMMENT="GitHub repository in owner/repo format"/>
+        <FIELD NAME="target" TYPE="char" LENGTH="50" NOTNULL="true" DEFAULT="core_h5p" SEQUENCE="false" COMMENT="Target H5P subsystem installer key"/>
+        <FIELD NAME="packagemode" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="auto" SEQUENCE="false" COMMENT="Package resolution mode: auto, asset, or source"/>
+        <FIELD NAME="assetpattern" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="Optional glob pattern to match a release asset"/>
+        <FIELD NAME="subpath" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="Optional subfolder inside repository containing library.json"/>
+        <FIELD NAME="token" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Optional encrypted per-repository GitHub token"/>
+        <FIELD NAME="enabled" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Whether automatic sync is enabled"/>
+        <FIELD NAME="lasttag" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="Last synced GitHub release tag"/>
+        <FIELD NAME="lastlibrary" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="Last installed H5P library machine name"/>
+        <FIELD NAME="lastversion" TYPE="char" LENGTH="50" NOTNULL="false" SEQUENCE="false" COMMENT="Last installed H5P library version"/>
+        <FIELD NAME="lastsync" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Timestamp of last sync attempt"/>
+        <FIELD NAME="laststatus" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="never" SEQUENCE="false" COMMENT="Status of last sync: never, success, uptodate, error"/>
+        <FIELD NAME="lasterror" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Error message from last sync attempt"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="repo_target_subpath" UNIQUE="false" FIELDS="repository, target"/>
+        <INDEX NAME="enabled_idx" UNIQUE="false" FIELDS="enabled"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="tool_h5psync_logs" COMMENT="Synchronization execution logs for H5P repositories">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="repoid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="tag" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="target" TYPE="char" LENGTH="50" NOTNULL="true" DEFAULT="core_h5p" SEQUENCE="false"/>
+        <FIELD NAME="source" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="manual" SEQUENCE="false" COMMENT="Trigger source: scheduled, manual, cli, webhook"/>
+        <FIELD NAME="status" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="Result status: success, uptodate, error"/>
+        <FIELD NAME="message" TYPE="text" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="repoid" TYPE="foreign" FIELDS="repoid" REFTABLE="tool_h5psync_repos" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="timecreated_idx" UNIQUE="false" FIELDS="timecreated"/>
+      </INDEXES>
+    </TABLE>
+  </TABLES>
+</XMLDB>

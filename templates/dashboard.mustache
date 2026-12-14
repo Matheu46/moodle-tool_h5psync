@@ -1,0 +1,170 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template tool_h5psync/dashboard
+
+    Admin dashboard for managing GitHub H5P library repositories and viewing sync logs.
+
+    Example context (json):
+    {
+        "addurl": "/admin/tool/h5psync/edit.php",
+        "syncallurl": "/admin/tool/h5psync/index.php?action=syncall&sesskey=abc",
+        "settingsurl": "/admin/settings.php?section=tool_h5psync_settings",
+        "h5plibrariesurl": "/h5p/libraries.php",
+        "hasrepos": false,
+        "repos": [],
+        "haslogs": false,
+        "logs": [],
+        "webhookenabled": false,
+        "webhookurl": "https://example.com/admin/tool/h5psync/webhook.php"
+    }
+}}
+<div class="tool-h5psync-dashboard">
+    <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-4">
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{{addurl}}" class="btn btn-primary">
+                {{#str}} addrepository, tool_h5psync {{/str}}
+            </a>
+            {{#hasrepos}}
+            <a href="{{syncallurl}}" class="btn btn-secondary">
+                {{#str}} syncallnow, tool_h5psync {{/str}}
+            </a>
+            {{/hasrepos}}
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{{h5plibrariesurl}}" class="btn btn-outline-secondary">
+                {{#str}} viewh5plibraries, tool_h5psync {{/str}}
+            </a>
+            <a href="{{settingsurl}}" class="btn btn-outline-secondary">
+                {{#str}} settings, tool_h5psync {{/str}}
+            </a>
+        </div>
+    </div>
+
+    {{#webhookenabled}}
+    <div class="alert alert-info mb-4" role="status">
+        <strong>{{#str}} webhook_active_label, tool_h5psync {{/str}}</strong>
+        <code class="ms-1">{{webhookurl}}</code>
+    </div>
+    {{/webhookenabled}}
+
+    {{#hasrepos}}
+    <div class="table-responsive mb-5">
+        <table class="table generaltable table-striped align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">{{#str}} col_repository, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_target_mode, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_version, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_status, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_lastsync, tool_h5psync {{/str}}</th>
+                    <th scope="col" class="text-end">{{#str}} actions {{/str}}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{#repos}}
+                <tr>
+                    <td>
+                        <div class="fw-semibold">{{name}}</div>
+                        <a href="{{repourl}}" target="_blank" rel="noopener noreferrer" class="small text-muted">
+                            {{repository}}
+                        </a>
+                        {{^enabled}}
+                        <span class="badge text-bg-warning ms-1">{{#str}} disabled, tool_h5psync {{/str}}</span>
+                        {{/enabled}}
+                    </td>
+                    <td>
+                        <div>{{targetname}}</div>
+                        <span class="small text-muted">{{packagemode}}</span>
+                    </td>
+                    <td>
+                        <div><code>{{lasttag}}</code></div>
+                        <span class="small text-muted">{{lastlibrary}}</span>
+                    </td>
+                    <td>
+                        <span class="badge {{statusbadge}}">{{statuslabel}}</span>
+                        {{#haserror}}
+                        <div class="small text-danger mt-1">{{lasterror}}</div>
+                        {{/haserror}}
+                    </td>
+                    <td class="small">{{lastsync}}</td>
+                    <td class="text-end text-nowrap">
+                        <a href="{{syncurl}}" class="btn btn-sm btn-primary me-1" title="{{#str}} syncnow, tool_h5psync {{/str}}">
+                            {{#str}} syncnow, tool_h5psync {{/str}}
+                        </a>
+                        <a href="{{forcesyncurl}}" class="btn btn-sm btn-outline-primary me-1" title="{{#str}} forcesync, tool_h5psync {{/str}}">
+                            {{#str}} forcesync, tool_h5psync {{/str}}
+                        </a>
+                        <a href="{{toggleurl}}" class="btn btn-sm btn-outline-secondary me-1">
+                            {{#enabled}}{{#str}} disable {{/str}}{{/enabled}}
+                            {{^enabled}}{{#str}} enable {{/str}}{{/enabled}}
+                        </a>
+                        <a href="{{editurl}}" class="btn btn-sm btn-outline-secondary me-1">
+                            {{#str}} edit {{/str}}
+                        </a>
+                        <a href="{{deleteurl}}" class="btn btn-sm btn-outline-danger">
+                            {{#str}} delete {{/str}}
+                        </a>
+                    </td>
+                </tr>
+                {{/repos}}
+            </tbody>
+        </table>
+    </div>
+    {{/hasrepos}}
+    {{^hasrepos}}
+    <div class="alert alert-secondary mb-5" role="status">
+        {{#str}} norepositories, tool_h5psync {{/str}}
+    </div>
+    {{/hasrepos}}
+
+    <h3 class="h5 mb-3">{{#str}} recentsynclogs, tool_h5psync {{/str}}</h3>
+    {{#haslogs}}
+    <div class="table-responsive">
+        <table class="table table-sm generaltable table-hover">
+            <thead>
+                <tr>
+                    <th scope="col">{{#str}} col_time, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_repository, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_tag, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_source, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_status, tool_h5psync {{/str}}</th>
+                    <th scope="col">{{#str}} col_message, tool_h5psync {{/str}}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{#logs}}
+                <tr>
+                    <td class="small text-nowrap">{{time}}</td>
+                    <td>
+                        <div class="small fw-semibold">{{reponame}}</div>
+                        <div class="small text-muted">{{repository}}</div>
+                    </td>
+                    <td><code>{{tag}}</code></td>
+                    <td class="small">{{source}}</td>
+                    <td><span class="badge {{statusbadge}}">{{statuslabel}}</span></td>
+                    <td class="small">{{message}}</td>
+                </tr>
+                {{/logs}}
+            </tbody>
+        </table>
+    </div>
+    {{/haslogs}}
+    {{^haslogs}}
+    <p class="text-muted">{{#str}} nologs, tool_h5psync {{/str}}</p>
+    {{/haslogs}}
+</div>

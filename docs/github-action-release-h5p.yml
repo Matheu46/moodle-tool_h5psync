@@ -1,0 +1,64 @@
+# Example GitHub Action for H5P libraries that require a build step (e.g. npm run build).
+# Copy to .github/workflows/release-h5p.yml in your H5P library repository.
+# When a GitHub Release is published, it builds the library, packs a valid .h5p archive,
+# and uploads it as a release asset that Moodle tool_h5psync will automatically install.
+
+name: Build and Attach H5P Library Asset
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  pack-h5p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies and build (if package.json exists)
+        run: |
+          if [ -f package.json ]; then
+            npm ci
+            npm run build --if-present
+          fi
+
+      - name: Package H5P library archive
+        id: pack
+        run: |
+          MACHINE_NAME=$(node -p "require('./library.json').machineName")
+          MAJOR=$(node -p "require('./library.json').majorVersion")
+          MINOR=$(node -p "require('./library.json').minorVersion")
+          PATCH=$(node -p "require('./library.json').patchVersion")
+          FOLDER="${MACHINE_NAME}-${MAJOR}.${MINOR}"
+          ASSET="${FOLDER}.${PATCH}.h5p"
+
+          mkdir -p "/tmp/h5p-build/${FOLDER}"
+          rsync -av \
+            --exclude='.git*' \
+            --exclude='.github' \
+            --exclude='node_modules' \
+            --exclude='tests' \
+            --exclude='package.json' \
+            --exclude='package-lock.json' \
+            --exclude='webpack.config.*' \
+            --exclude='README*' \
+            --exclude='LICENSE*' \
+            ./ "/tmp/h5p-build/${FOLDER}/"
+
+          (cd /tmp/h5p-build && zip -r "${GITHUB_WORKSPACE}/${ASSET}" "${FOLDER}")
+          echo "asset=${ASSET}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload .h5p asset to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "${{ steps.pack.outputs.asset }}" --clobber
