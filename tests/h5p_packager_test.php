@@ -205,8 +205,12 @@ final class h5p_packager_test extends advanced_testcase {
             ],
         ], ['dep.js' => 'var H5P = H5P || {};']);
 
+        $releasecalls = [];
+        $downloadcalls = [];
+        $downloadedpaths = [];
         $stubgithub = $this->createMock(github_client::class);
-        $stubgithub->method('get_latest_release')->willReturnCallback(function (string $repo): array {
+        $stubgithub->method('get_latest_release')->willReturnCallback(function (string $repo) use (&$releasecalls): array {
+            $releasecalls[$repo] = ($releasecalls[$repo] ?? 0) + 1;
             return [
                 'tag_name' => 'v1.0.0',
                 'assets' => [],
@@ -215,8 +219,11 @@ final class h5p_packager_test extends advanced_testcase {
         });
         $stubgithub->method('find_h5p_asset')->willReturn(null);
         $stubgithub->method('download_zipball')->willReturnCallback(
-            function (array $release, string $dest) use ($basezip, $depzip): void {
-                $src = ($release['zipball_url'] === 'mock://owner/h5p-base') ? $basezip : $depzip;
+            function (array $release, string $dest) use ($basezip, $depzip, &$downloadcalls, &$downloadedpaths): void {
+                $url = $release['zipball_url'];
+                $downloadcalls[$url] = ($downloadcalls[$url] ?? 0) + 1;
+                $downloadedpaths[] = $dest;
+                $src = ($url === 'mock://owner/h5p-base') ? $basezip : $depzip;
                 copy($src, $dest);
             }
         );
@@ -244,6 +251,18 @@ final class h5p_packager_test extends advanced_testcase {
         $this->assertSame('success', $results[$baseid]['status']);
         $this->assertSame('success', $results[$depid]['status'], $results[$depid]['message']);
 
+        // Pass 2 must reuse the cached package without re-fetching from GitHub.
+        $this->assertSame(1, $releasecalls['owner/h5p-dependent']);
+        $this->assertSame(1, $downloadcalls['mock://owner/h5p-dependent']);
+        $this->assertSame(1, $releasecalls['owner/h5p-base']);
+        $this->assertSame(1, $downloadcalls['mock://owner/h5p-base']);
+
+        // All temporary workdirs must be cleaned up after sync finishes.
+        foreach ($downloadedpaths as $path) {
+            $this->assertFileDoesNotExist($path);
+            $this->assertDirectoryDoesNotExist(dirname($path));
+        }
+
         // Both libraries must be installed in Moodle core_h5p.
         $this->assertTrue($DB->record_exists('h5p_libraries', ['machinename' => 'H5P.SyncBase']));
         $this->assertTrue($DB->record_exists('h5p_libraries', ['machinename' => 'H5P.SyncDependent']));
@@ -251,6 +270,69 @@ final class h5p_packager_test extends advanced_testcase {
         // Deferred error should NOT have created a spurious error log entry.
         $this->assertSame(0, $DB->count_records('tool_h5psync_logs', ['status' => 'error']));
         $this->assertSame(2, $DB->count_records('tool_h5psync_logs', ['status' => 'success']));
+    }
+
+    /**
+     * Test that temporary package files are discarded when a required dependency is never found.
+     */
+    public function test_sync_all_enabled_cleans_up_when_dependency_missing(): void {
+        global $DB;
+
+        $this->resetAfterTest(true);
+
+        $workdir = make_request_directory();
+        $orphanzip = $workdir . '/orphan.zip';
+
+        $this->create_mock_library_zip($orphanzip, 'owner-h5p-orphan-333', [
+            'title' => 'Orphan Library',
+            'machineName' => 'H5P.SyncOrphan',
+            'majorVersion' => 1,
+            'minorVersion' => 0,
+            'patchVersion' => 0,
+            'runnable' => 1,
+            'author' => 'Test',
+            'coreApi' => ['majorVersion' => 1, 'minorVersion' => 19],
+            'preloadedJs' => [['path' => 'orphan.js']],
+            'preloadedDependencies' => [
+                [
+                    'machineName' => 'H5P.NonExistentDependency',
+                    'majorVersion' => 1,
+                    'minorVersion' => 0,
+                ],
+            ],
+        ], ['orphan.js' => 'var H5P = H5P || {};']);
+
+        $capturedpath = null;
+        $stubgithub = $this->createMock(github_client::class);
+        $stubgithub->method('get_latest_release')->willReturn([
+            'tag_name' => 'v1.0.0',
+            'assets' => [],
+            'zipball_url' => 'mock://owner/h5p-orphan',
+        ]);
+        $stubgithub->method('find_h5p_asset')->willReturn(null);
+        $stubgithub->method('download_zipball')->willReturnCallback(
+            function (array $release, string $dest) use ($orphanzip, &$capturedpath): void {
+                $capturedpath = $dest;
+                copy($orphanzip, $dest);
+            }
+        );
+
+        $manager = new sync_manager($stubgithub);
+        $repoid = $manager->save_repository((object) [
+            'name' => 'Orphan Lib',
+            'repository' => 'owner/h5p-orphan',
+            'target' => 'core_h5p',
+            'packagemode' => sync_manager::MODE_SOURCE,
+            'enabled' => 1,
+        ]);
+
+        $results = $manager->sync_all_enabled('scheduled', false);
+
+        $this->assertSame('error', $results[$repoid]['status']);
+        $this->assertNotNull($capturedpath);
+        $this->assertFileDoesNotExist($capturedpath);
+        $this->assertDirectoryDoesNotExist(dirname($capturedpath));
+        $this->assertSame(1, $DB->count_records('tool_h5psync_logs', ['status' => 'error']));
     }
 
     /**

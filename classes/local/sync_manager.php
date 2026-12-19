@@ -171,9 +171,10 @@ class sync_manager {
     /**
      * Synchronize all enabled repositories with layered dependency retry passes.
      *
-     * When a repository fails (for example due to a missing H5P library dependency that is
-     * installed later in the same batch), it is retried in a subsequent pass as long as at
-     * least one repository was successfully installed in the current pass.
+     * When a repository fails after downloading/packing (for example due to a missing H5P
+     * library dependency that is installed later in the same batch), its local .h5p package
+     * is reused on the next pass without re-querying GitHub. All temporary directories are
+     * guaranteed to be deleted as soon as a repository succeeds or when the batch finishes.
      *
      * @param string $source Trigger source (scheduled, manual, cli, webhook).
      * @param bool $force Force re-installation even if the tag matches lasttag.
@@ -184,52 +185,69 @@ class sync_manager {
 
         $pending = $DB->get_records('tool_h5psync_repos', ['enabled' => 1], 'name ASC, id ASC');
         $results = [];
+        $cachedpackages = [];
 
-        while (!empty($pending)) {
-            $installedinpass = 0;
-            $failedinpass = [];
+        try {
+            while (!empty($pending)) {
+                $installedinpass = 0;
+                $failedinpass = [];
 
-            foreach ($pending as $repo) {
-                $repoid = (int) $repo->id;
-                $res = $this->sync_repository($repo, $source, $force, false);
+                foreach ($pending as $repo) {
+                    $repoid = (int) $repo->id;
+                    $cached = $cachedpackages[$repoid] ?? null;
+                    $res = $this->sync_repository($repo, $source, $force, false, $cached);
 
-                if ($res['status'] === 'error') {
-                    $failedinpass[$repoid] = $res;
-                } else {
-                    $results[$repoid] = $res;
-                    if ($res['status'] === 'success') {
-                        $installedinpass++;
+                    if ($res['status'] === 'error') {
+                        if (!empty($res['cached'])) {
+                            $cachedpackages[$repoid] = $res['cached'];
+                        }
+                        unset($res['cached']);
+                        $failedinpass[$repoid] = $res;
+                    } else {
+                        if (isset($cachedpackages[$repoid])) {
+                            $this->cleanup_workdir($cachedpackages[$repoid]['workdir']);
+                            unset($cachedpackages[$repoid]);
+                        }
+                        unset($res['cached']);
+                        $results[$repoid] = $res;
+                        if ($res['status'] === 'success') {
+                            $installedinpass++;
+                        }
                     }
                 }
-            }
 
-            if (empty($failedinpass)) {
-                break;
-            }
-
-            // Stop retrying if no new library was installed during this pass.
-            if ($installedinpass === 0) {
-                $now = time();
-                foreach ($failedinpass as $repoid => $res) {
-                    $this->record_sync_outcome(
-                        $res['repo'],
-                        'error',
-                        $res['message'],
-                        $res['tag'],
-                        null,
-                        null,
-                        $source,
-                        $now
-                    );
-                    $results[$repoid] = $res;
+                if (empty($failedinpass)) {
+                    break;
                 }
-                break;
-            }
 
-            // Prepare next pass with only the repositories that failed.
-            $pending = [];
-            foreach ($failedinpass as $repoid => $res) {
-                $pending[$repoid] = $res['repo'];
+                // Stop retrying if no new library was installed during this pass.
+                if ($installedinpass === 0) {
+                    $now = time();
+                    foreach ($failedinpass as $repoid => $res) {
+                        $this->record_sync_outcome(
+                            $res['repo'],
+                            'error',
+                            $res['message'],
+                            $res['tag'],
+                            null,
+                            null,
+                            $source,
+                            $now
+                        );
+                        $results[$repoid] = $res;
+                    }
+                    break;
+                }
+
+                // Prepare next pass with only the repositories that failed.
+                $pending = [];
+                foreach ($failedinpass as $repoid => $res) {
+                    $pending[$repoid] = $res['repo'];
+                }
+            }
+        } finally {
+            foreach ($cachedpackages as $entry) {
+                $this->cleanup_workdir($entry['workdir']);
             }
         }
 
@@ -244,16 +262,21 @@ class sync_manager {
      * @param string $source Trigger source (scheduled, manual, cli, webhook).
      * @param bool $force Force installation even when tag has not changed.
      * @param bool $recorderror Whether to persist error status/logs immediately on failure.
-     * @return array{repo: stdClass, status: string, message: string, tag: ?string}
+     * @param array|null $cachedpackage Optional pre-acquired package data from an earlier pass.
+     * @return array{repo: stdClass, status: string, message: string, tag: ?string, cached?: array}
      */
     public function sync_repository(
         stdClass $repo,
         string $source = 'manual',
         bool $force = false,
-        bool $recorderror = true
+        bool $recorderror = true,
+        ?array $cachedpackage = null
     ): array {
         $now = time();
         $tag = null;
+        $workdir = null;
+        $package = null;
+        $keepworkdir = false;
 
         try {
             $installer = installer_registry::get_installer((string) $repo->target);
@@ -261,23 +284,33 @@ class sync_manager {
                 throw new moodle_exception('error_targetunavailable', 'tool_h5psync', '', $repo->target);
             }
 
-            $token = $this->resolve_token($repo);
-            $release = $this->github->get_latest_release((string) $repo->repository, $token);
-            $tag = (string) $release['tag_name'];
+            if (
+                $cachedpackage !== null
+                && !empty($cachedpackage['package']['filepath'])
+                && is_readable($cachedpackage['package']['filepath'])
+            ) {
+                $tag = (string) $cachedpackage['tag'];
+                $workdir = (string) $cachedpackage['workdir'];
+                $package = $cachedpackage['package'];
+            } else {
+                $token = $this->resolve_token($repo);
+                $release = $this->github->get_latest_release((string) $repo->repository, $token);
+                $tag = (string) $release['tag_name'];
 
-            if (!$force && !empty($repo->lasttag) && $repo->lasttag === $tag && $repo->laststatus === 'success') {
-                $message = get_string('sync_uptodate', 'tool_h5psync', $tag);
-                $this->record_sync_outcome($repo, 'uptodate', $message, $tag, null, null, $source, $now);
-                return [
-                    'repo' => $repo,
-                    'status' => 'uptodate',
-                    'message' => $message,
-                    'tag' => $tag,
-                ];
+                if (!$force && !empty($repo->lasttag) && $repo->lasttag === $tag && $repo->laststatus === 'success') {
+                    $message = get_string('sync_uptodate', 'tool_h5psync', $tag);
+                    $this->record_sync_outcome($repo, 'uptodate', $message, $tag, null, null, $source, $now);
+                    return [
+                        'repo' => $repo,
+                        'status' => 'uptodate',
+                        'message' => $message,
+                        'tag' => $tag,
+                    ];
+                }
+
+                $workdir = make_request_directory();
+                $package = $this->acquire_h5p_package($repo, $release, $token, $workdir);
             }
-
-            $workdir = make_request_directory();
-            $package = $this->acquire_h5p_package($repo, $release, $token, $workdir);
 
             $installresult = $installer->install_package($package['filepath'], $package['filename']);
             if (!$installresult->success) {
@@ -305,12 +338,41 @@ class sync_manager {
             if ($recorderror) {
                 $this->record_sync_outcome($repo, 'error', $message, $tag, null, null, $source, $now);
             }
-            return [
+
+            $result = [
                 'repo' => $repo,
                 'status' => 'error',
                 'message' => $message,
                 'tag' => $tag,
             ];
+
+            // Retain the acquired package only when the caller intends to retry in a batch pass.
+            if (!$recorderror && $workdir !== null && $package !== null && is_readable($package['filepath'])) {
+                $keepworkdir = true;
+                $result['cached'] = [
+                    'workdir' => $workdir,
+                    'tag' => $tag,
+                    'package' => $package,
+                ];
+            }
+
+            return $result;
+        } finally {
+            if (!$keepworkdir && $workdir !== null) {
+                $this->cleanup_workdir($workdir);
+            }
+        }
+    }
+
+    /**
+     * Safely remove a temporary working directory if it exists.
+     *
+     * @param string $workdir Path to the temporary directory.
+     * @return void
+     */
+    private function cleanup_workdir(string $workdir): void {
+        if ($workdir !== '' && is_dir($workdir)) {
+            remove_dir($workdir);
         }
     }
 
