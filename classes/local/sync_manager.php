@@ -169,7 +169,11 @@ class sync_manager {
     }
 
     /**
-     * Synchronize all enabled repositories.
+     * Synchronize all enabled repositories with layered dependency retry passes.
+     *
+     * When a repository fails (for example due to a missing H5P library dependency that is
+     * installed later in the same batch), it is retried in a subsequent pass as long as at
+     * least one repository was successfully installed in the current pass.
      *
      * @param string $source Trigger source (scheduled, manual, cli, webhook).
      * @param bool $force Force re-installation even if the tag matches lasttag.
@@ -178,10 +182,55 @@ class sync_manager {
     public function sync_all_enabled(string $source = 'scheduled', bool $force = false): array {
         global $DB;
 
-        $repos = $DB->get_records('tool_h5psync_repos', ['enabled' => 1], 'name ASC, id ASC');
+        $pending = $DB->get_records('tool_h5psync_repos', ['enabled' => 1], 'name ASC, id ASC');
         $results = [];
-        foreach ($repos as $repo) {
-            $results[(int) $repo->id] = $this->sync_repository($repo, $source, $force);
+
+        while (!empty($pending)) {
+            $installedinpass = 0;
+            $failedinpass = [];
+
+            foreach ($pending as $repo) {
+                $repoid = (int) $repo->id;
+                $res = $this->sync_repository($repo, $source, $force, false);
+
+                if ($res['status'] === 'error') {
+                    $failedinpass[$repoid] = $res;
+                } else {
+                    $results[$repoid] = $res;
+                    if ($res['status'] === 'success') {
+                        $installedinpass++;
+                    }
+                }
+            }
+
+            if (empty($failedinpass)) {
+                break;
+            }
+
+            // Stop retrying if no new library was installed during this pass.
+            if ($installedinpass === 0) {
+                $now = time();
+                foreach ($failedinpass as $repoid => $res) {
+                    $this->record_sync_outcome(
+                        $res['repo'],
+                        'error',
+                        $res['message'],
+                        $res['tag'],
+                        null,
+                        null,
+                        $source,
+                        $now
+                    );
+                    $results[$repoid] = $res;
+                }
+                break;
+            }
+
+            // Prepare next pass with only the repositories that failed.
+            $pending = [];
+            foreach ($failedinpass as $repoid => $res) {
+                $pending[$repoid] = $res['repo'];
+            }
         }
 
         $this->prune_old_logs();
@@ -194,9 +243,15 @@ class sync_manager {
      * @param stdClass $repo Repository DB record.
      * @param string $source Trigger source (scheduled, manual, cli, webhook).
      * @param bool $force Force installation even when tag has not changed.
+     * @param bool $recorderror Whether to persist error status/logs immediately on failure.
      * @return array{repo: stdClass, status: string, message: string, tag: ?string}
      */
-    public function sync_repository(stdClass $repo, string $source = 'manual', bool $force = false): array {
+    public function sync_repository(
+        stdClass $repo,
+        string $source = 'manual',
+        bool $force = false,
+        bool $recorderror = true
+    ): array {
         $now = time();
         $tag = null;
 
@@ -247,7 +302,9 @@ class sync_manager {
             ];
         } catch (\Throwable $e) {
             $message = $e->getMessage();
-            $this->record_sync_outcome($repo, 'error', $message, $tag, null, null, $source, $now);
+            if ($recorderror) {
+                $this->record_sync_outcome($repo, 'error', $message, $tag, null, null, $source, $now);
+            }
             return [
                 'repo' => $repo,
                 'status' => 'error',

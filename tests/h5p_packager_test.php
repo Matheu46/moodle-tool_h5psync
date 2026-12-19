@@ -28,6 +28,7 @@ use advanced_testcase;
 use tool_h5psync\local\github_client;
 use tool_h5psync\local\h5p_packager;
 use tool_h5psync\local\installer\core_h5p_installer;
+use tool_h5psync\local\sync_manager;
 use ZipArchive;
 
 /**
@@ -39,6 +40,7 @@ use ZipArchive;
  * @covers     \tool_h5psync\local\h5p_packager
  * @covers     \tool_h5psync\local\github_client
  * @covers     \tool_h5psync\local\installer\core_h5p_installer
+ * @covers     \tool_h5psync\local\sync_manager
  */
 final class h5p_packager_test extends advanced_testcase {
     /**
@@ -158,5 +160,116 @@ final class h5p_packager_test extends advanced_testcase {
             'patchversion' => 3,
         ]);
         $this->assertNotFalse($record);
+    }
+
+    /**
+     * Test that sync_all_enabled retries failed repositories when a dependency is installed later in the batch.
+     */
+    public function test_sync_all_enabled_retries_dependencies(): void {
+        global $DB;
+
+        $this->resetAfterTest(true);
+
+        $workdir = make_request_directory();
+        $basezip = $workdir . '/base.zip';
+        $depzip = $workdir . '/dep.zip';
+
+        $this->create_mock_library_zip($basezip, 'owner-h5p-base-111', [
+            'title' => 'Base Library',
+            'machineName' => 'H5P.SyncBase',
+            'majorVersion' => 1,
+            'minorVersion' => 0,
+            'patchVersion' => 0,
+            'runnable' => 0,
+            'author' => 'Test',
+            'coreApi' => ['majorVersion' => 1, 'minorVersion' => 19],
+            'preloadedJs' => [['path' => 'base.js']],
+        ], ['base.js' => 'var H5P = H5P || {};']);
+
+        $this->create_mock_library_zip($depzip, 'owner-h5p-dep-222', [
+            'title' => 'Dependent Library',
+            'machineName' => 'H5P.SyncDependent',
+            'majorVersion' => 1,
+            'minorVersion' => 0,
+            'patchVersion' => 0,
+            'runnable' => 1,
+            'author' => 'Test',
+            'coreApi' => ['majorVersion' => 1, 'minorVersion' => 19],
+            'preloadedJs' => [['path' => 'dep.js']],
+            'preloadedDependencies' => [
+                [
+                    'machineName' => 'H5P.SyncBase',
+                    'majorVersion' => 1,
+                    'minorVersion' => 0,
+                ],
+            ],
+        ], ['dep.js' => 'var H5P = H5P || {};']);
+
+        $stubgithub = $this->createMock(github_client::class);
+        $stubgithub->method('get_latest_release')->willReturnCallback(function (string $repo): array {
+            return [
+                'tag_name' => 'v1.0.0',
+                'assets' => [],
+                'zipball_url' => 'mock://' . $repo,
+            ];
+        });
+        $stubgithub->method('find_h5p_asset')->willReturn(null);
+        $stubgithub->method('download_zipball')->willReturnCallback(
+            function (array $release, string $dest) use ($basezip, $depzip): void {
+                $src = ($release['zipball_url'] === 'mock://owner/h5p-base') ? $basezip : $depzip;
+                copy($src, $dest);
+            }
+        );
+
+        $manager = new sync_manager($stubgithub);
+
+        // Register dependent repo alphabetically BEFORE its dependency.
+        $depid = $manager->save_repository((object) [
+            'name' => 'AAA Dependent',
+            'repository' => 'owner/h5p-dependent',
+            'target' => 'core_h5p',
+            'packagemode' => sync_manager::MODE_SOURCE,
+            'enabled' => 1,
+        ]);
+        $baseid = $manager->save_repository((object) [
+            'name' => 'ZZZ Base',
+            'repository' => 'owner/h5p-base',
+            'target' => 'core_h5p',
+            'packagemode' => sync_manager::MODE_SOURCE,
+            'enabled' => 1,
+        ]);
+
+        $results = $manager->sync_all_enabled('scheduled', false);
+
+        $this->assertSame('success', $results[$baseid]['status']);
+        $this->assertSame('success', $results[$depid]['status'], $results[$depid]['message']);
+
+        // Both libraries must be installed in Moodle core_h5p.
+        $this->assertTrue($DB->record_exists('h5p_libraries', ['machinename' => 'H5P.SyncBase']));
+        $this->assertTrue($DB->record_exists('h5p_libraries', ['machinename' => 'H5P.SyncDependent']));
+
+        // Deferred error should NOT have created a spurious error log entry.
+        $this->assertSame(0, $DB->count_records('tool_h5psync_logs', ['status' => 'error']));
+        $this->assertSame(2, $DB->count_records('tool_h5psync_logs', ['status' => 'success']));
+    }
+
+    /**
+     * Helper to build a mock GitHub source zipball for an H5P library.
+     *
+     * @param string $zippath Output zip path.
+     * @param string $topfolder Top-level folder inside the zip.
+     * @param array $libraryjson Decoded library.json structure.
+     * @param array<string, string> $files Extra relative files to include.
+     * @return void
+     */
+    private function create_mock_library_zip(string $zippath, string $topfolder, array $libraryjson, array $files): void {
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($zippath, ZipArchive::CREATE | ZipArchive::OVERWRITE));
+        $zip->addFromString($topfolder . '/library.json', json_encode($libraryjson));
+        $zip->addFromString($topfolder . '/semantics.json', '[]');
+        foreach ($files as $relpath => $content) {
+            $zip->addFromString($topfolder . '/' . $relpath, $content);
+        }
+        $zip->close();
     }
 }
