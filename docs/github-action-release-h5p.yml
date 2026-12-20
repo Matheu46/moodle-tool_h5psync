@@ -70,7 +70,8 @@ jobs:
 
           rsync -av "${RSYNC_EXCLUDES[@]}" ./ "/tmp/h5p-build/${FOLDER}/"
 
-          (cd /tmp/h5p-build && zip -r "${GITHUB_WORKSPACE}/${ASSET}" "${FOLDER}")
+          # -D omits explicit directory entries (e.g. "H5P.Lib-1.0/"), which Moodle's H5PValidator rejects.
+          (cd /tmp/h5p-build && zip -r -D "${GITHUB_WORKSPACE}/${ASSET}" "${FOLDER}")
           echo "asset=${ASSET}" >> "$GITHUB_OUTPUT"
 
       - name: Upload .h5p asset to GitHub Release
